@@ -66,7 +66,9 @@ is in the [`1.0.0-rc.0`](#100-rc0---2026-05-26) entry below.
 ### Changed
 - Writes to an existing table now go through `Lua.VM.State.put_table/3`, which
   records the write for the collector. This is on the dispatcher's field-write
-  path and has not been benchmarked yet.
+  path. A noisy benchmark against main (table_ops, oop, closures, fibonacci)
+  showed no consistent slowdown, but the noise was too high to rule out a
+  small one.
 
 ### Known limitations
 - Tables with a `__mode` metatable field are traced as strong tables, so weak
