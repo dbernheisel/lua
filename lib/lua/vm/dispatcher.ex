@@ -43,7 +43,10 @@ defmodule Lua.VM.Dispatcher do
   # in range, saving one function call per integer-arithmetic opcode.
   @max_int 0x7FFFFFFFFFFFFFFF
   @min_int -0x8000000000000000
-  @deadline_stride State.deadline_stride()
+  # Ticks between clock reads while a deadline is set. A literal, not a call to
+  # `State`, so this module has no compile-time dependency on it; a test pins it
+  # equal to `State.deadline_stride/0`.
+  @deadline_stride 256
 
   @op_load_constant 1
   @op_load_boolean 2
