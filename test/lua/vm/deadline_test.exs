@@ -11,17 +11,59 @@ defmodule Lua.VM.DeadlineTest do
   alias Lua.RuntimeException
 
   defp now, do: System.monotonic_time(:millisecond)
-  defp passed(lua), do: Lua.set_deadline(lua, now())
+  defp passed(lua), do: Lua.set_deadline(lua, 0)
 
   test "no deadline by default" do
     assert Lua.deadline(Lua.new()) == :infinity
     assert {[45], _lua} = Lua.eval!(Lua.new(), "local s = 0 for i = 1, 9 do s = s + i end return s")
   end
 
-  test "set_deadline/2 and deadline/1 round-trip" do
-    lua = Lua.set_deadline(Lua.new(), 123)
-    assert Lua.deadline(lua) == 123
+  test "deadline/1 returns the milliseconds left, counting down" do
+    lua = Lua.set_deadline(Lua.new(), 60_000)
+    assert Lua.deadline(lua) in 59_000..60_000
+    Process.sleep(20)
+    assert Lua.deadline(lua) <= 59_980
+  end
+
+  test "deadline/1 is 0 once the time is up, never negative" do
+    lua = Lua.set_deadline(Lua.new(), 1)
+    Process.sleep(5)
+    assert Lua.deadline(lua) == 0
+    assert Lua.deadline(passed(Lua.new())) == 0
+  end
+
+  test ":infinity clears the deadline" do
+    lua = Lua.set_deadline(Lua.new(), 10)
     assert Lua.deadline(Lua.set_deadline(lua, :infinity)) == :infinity
+  end
+
+  test "to_timeout/1 values are accepted" do
+    lua = Lua.set_deadline(Lua.new(), to_timeout(minute: 1))
+    assert Lua.deadline(lua) in 59_000..60_000
+  end
+
+  test "set_deadline/2 rejects anything but a non-negative integer or :infinity" do
+    for bad <- [-1, 1.5, "10", nil, :passed, :soon] do
+      assert_raise ArgumentError, ~r/non-negative integer number of milliseconds or :infinity/, fn ->
+        Lua.set_deadline(Lua.new(), bad)
+      end
+    end
+  end
+
+  test "a deadline of 0 is passed immediately" do
+    assert_raise RuntimeException, ~r/deadline exceeded/, fn ->
+      Lua.eval!(Lua.set_deadline(Lua.new(), 0), "while true do end")
+    end
+  end
+
+  test "a passed deadline stays on the returned state" do
+    {[false, _message], lua} = Lua.eval!(passed(Lua.new()), "return pcall(function() while true do end end)")
+    assert Lua.deadline(lua) == 0
+  end
+
+  test "the dispatcher's clock stride matches the state's" do
+    assert {:ok, source} = File.read(Path.join(File.cwd!(), "lib/lua/vm/dispatcher.ex"))
+    assert source =~ "@deadline_stride #{Lua.VM.State.deadline_stride()}\n"
   end
 
   test "a passed deadline ends a top-level loop" do
@@ -43,7 +85,7 @@ defmodule Lua.VM.DeadlineTest do
   end
 
   test "the deadline is read from the clock, not fixed when the call starts" do
-    lua = Lua.set_deadline(Lua.new(), now() + 50)
+    lua = Lua.set_deadline(Lua.new(), 50)
     started = now()
 
     assert_raise RuntimeException, ~r/deadline exceeded/, fn ->
@@ -54,7 +96,7 @@ defmodule Lua.VM.DeadlineTest do
   end
 
   test "work that finishes before the deadline is not interrupted" do
-    lua = Lua.set_deadline(Lua.new(), now() + 60_000)
+    lua = Lua.set_deadline(Lua.new(), 60_000)
 
     assert {[500_000_500_000], _lua} =
              Lua.eval!(lua, "local s = 0 for i = 1, 1000000 do s = s + i end return s")
@@ -81,7 +123,7 @@ defmodule Lua.VM.DeadlineTest do
   end
 
   test "the instruction budget still applies with a deadline set" do
-    lua = [max_instructions: 1000] |> Lua.new() |> Lua.set_deadline(now() + 60_000)
+    lua = [max_instructions: 1000] |> Lua.new() |> Lua.set_deadline(60_000)
 
     assert_raise RuntimeException, ~r/instruction budget exceeded/, fn ->
       Lua.eval!(lua, "while true do end")
@@ -95,7 +137,7 @@ defmodule Lua.VM.DeadlineTest do
     lua =
       Lua.set!(Lua.new(), [:host_call], fn [callback], lua ->
         outer = Lua.deadline(lua)
-        nested = Lua.set_deadline(lua, now())
+        nested = Lua.set_deadline(lua, 0)
 
         {result, lua} =
           case Lua.call_function(nested, callback, []) do
@@ -118,19 +160,13 @@ defmodule Lua.VM.DeadlineTest do
     assert total == 5_000_050_000
   end
 
-  test ":passed can be set back, so a saved deadline always restores" do
-    lua = Lua.set_deadline(Lua.new(), :passed)
-    assert Lua.deadline(lua) == :passed
-    assert Lua.deadline(Lua.set_deadline(lua, Lua.deadline(lua))) == :passed
-  end
-
   test "a host restores the outer deadline after a pcall trapped it" do
     lua =
       Lua.set!(Lua.new(), [:host_call], fn [callback], lua ->
         outer = Lua.deadline(lua)
         nested = Lua.set_deadline(lua, :infinity)
         {:ok, _values, nested} = Lua.call_function(nested, callback, [])
-        {[outer == :passed], Lua.set_deadline(nested, outer)}
+        {[outer == 0], Lua.set_deadline(nested, outer)}
       end)
 
     assert_raise RuntimeException, ~r/deadline exceeded/, fn ->
